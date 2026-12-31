@@ -1,0 +1,531 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { FlightAudioEngine } from '../engine/audioEngine';
+import { CesiumFlightWorld } from '../engine/cesiumFlightWorld';
+import {
+  createScenarioFlightState,
+  getScenarioSystems,
+  stepFlightPhysics,
+  toHudTelemetry,
+} from '../engine/flightPhysics';
+import type {
+  AircraftSystemsState,
+  AutopilotState,
+  CameraMode,
+  ControlInputs,
+  FlapsSetting,
+  FlightPhysicsState,
+  FlightScenario,
+  FreeCameraState,
+  HudTelemetry,
+  LocationPreset,
+  MapStyleMode,
+  SimPhase,
+  SpoilersMode,
+  WindConfig,
+} from '../types/flight';
+import { FlightHud } from './FlightHud';
+import { MobileControls } from './MobileControls';
+import { StatusModal } from './StatusModal';
+
+interface SimulatorViewProps {
+  initialPreset: LocationPreset;
+  initialScenario?: FlightScenario;
+  onExitHome: () => void;
+}
+
+function normalizeDeg(deg: number): number {
+  const m = deg % 360;
+  return m < 0 ? m + 360 : m;
+}
+
+export function SimulatorView({
+  initialPreset,
+  initialScenario = 'takeoff',
+  onExitHome,
+}: SimulatorViewProps) {
+  const cesiumContainerRef = useRef<HTMLDivElement | null>(null);
+  const worldRef = useRef<CesiumFlightWorld | null>(null);
+  const audioRef = useRef<FlightAudioEngine | null>(null);
+
+  // Core simulation state kept in refs so 60fps physics never triggers React re-renders
+  const flightRef = useRef<FlightPhysicsState>(
+    createScenarioFlightState(initialPreset, initialScenario, 0),
+  );
+  const inputsRef = useRef<ControlInputs>({ pitch: 0, roll: 0, yaw: 0, throttle: 0 });
+  const heldKeysRef = useRef<Set<string>>(new Set());
+  // In CesiumJS HeadingPitchRange, heading is the direction the camera looks TOWARD
+  // (0 = North, 90 = East), so setting azimuthDeg = headingDeg places the orbit camera directly behind the tail.
+  const freeCamRef = useRef<FreeCameraState>({
+    azimuthDeg: normalizeDeg(initialPreset.headingDeg),
+    elevationDeg: 14,
+    distanceM: 64,
+  });
+  const dragStateRef = useRef<{ active: boolean; lastX: number; lastY: number }>({
+    active: false,
+    lastX: 0,
+    lastY: 0,
+  });
+
+  // React UI state (updated strictly by user actions or throttled ~12Hz telemetry snapshots)
+  const [activePreset, setActivePreset] = useState<LocationPreset>(initialPreset);
+  const [scenario, setScenario] = useState<FlightScenario>(initialScenario);
+  const [groundOffsetM, setGroundOffsetM] = useState<number>(0);
+  const [phase, setPhase] = useState<SimPhase>('playing');
+  const [cameraMode, setCameraMode] = useState<CameraMode>('chase');
+  const [mapMode, setMapMode] = useState<MapStyleMode>('SATELLITE');
+  const [systems, setSystems] = useState<AircraftSystemsState>(() =>
+    getScenarioSystems(initialScenario),
+  );
+  const [autopilot, setAutopilot] = useState<AutopilotState>({
+    altHold: false,
+    targetAltFt: Math.round((initialPreset.cruiseAltitudeM * 3.28084) / 100) * 100,
+    hdgHold: false,
+    targetHdgDeg: initialPreset.headingDeg,
+  });
+  const [wind, setWind] = useState<WindConfig>({ speedKt: 8, directionDeg: 270 });
+  const [cloudsEnabled, setCloudsEnabled] = useState(true);
+  const [muted, setMuted] = useState(false);
+  const [hudHidden, setHudHidden] = useState(false);
+  const [navVisible, setNavVisible] = useState(false);
+  const [showMobileControls, setShowMobileControls] = useState(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(pointer: coarse)').matches : false,
+  );
+  const [telemetry, setTelemetry] = useState<HudTelemetry>(() =>
+    toHudTelemetry(flightRef.current, { speedKt: 8, directionDeg: 270 }),
+  );
+  const [modelProgress, setModelProgress] = useState(0);
+  const [modelReady, setModelReady] = useState(false);
+  const [modelError, setModelError] = useState<string | null>(null);
+  const [crashReason, setCrashReason] = useState<string | null>(null);
+
+  // Mirror React state into refs for zero-overhead access inside the rAF loop
+  const phaseRef = useRef<SimPhase>(phase);
+  const cameraModeRef = useRef<CameraMode>(cameraMode);
+  const systemsRef = useRef<AircraftSystemsState>(systems);
+  const autopilotRef = useRef<AutopilotState>(autopilot);
+  const windRef = useRef<WindConfig>(wind);
+  const cloudsRef = useRef<boolean>(cloudsEnabled);
+  const scenarioRef = useRef<FlightScenario>(scenario);
+  const groundOffsetRef = useRef<number>(groundOffsetM);
+
+  useEffect(() => { phaseRef.current = phase; }, [phase]);
+  useEffect(() => { cameraModeRef.current = cameraMode; }, [cameraMode]);
+  useEffect(() => { systemsRef.current = systems; }, [systems]);
+  useEffect(() => { autopilotRef.current = autopilot; }, [autopilot]);
+  useEffect(() => { windRef.current = wind; }, [wind]);
+  useEffect(() => { cloudsRef.current = cloudsEnabled; }, [cloudsEnabled]);
+  useEffect(() => { scenarioRef.current = scenario; }, [scenario]);
+  useEffect(() => {
+    worldRef.current?.setMapMode(mapMode);
+  }, [mapMode]);
+  useEffect(() => {
+    groundOffsetRef.current = groundOffsetM;
+    flightRef.current.groundOffsetM = groundOffsetM;
+    if (flightRef.current.onGround) {
+      flightRef.current.tireAltitudeM = flightRef.current.groundElevationM + groundOffsetM;
+    }
+  }, [groundOffsetM]);
+
+  // ---------------------------------------------------------------------------
+  // 1. Initialize Audio & Native CesiumJS 3D Flight World
+  // ---------------------------------------------------------------------------
+  useEffect(() => {
+    const audio = new FlightAudioEngine();
+    audio.unlock();
+    audioRef.current = audio;
+
+    const container = cesiumContainerRef.current;
+    if (!container) return;
+
+    const startFlight = flightRef.current;
+    const world = new CesiumFlightWorld(
+      container,
+      startFlight.lat,
+      startFlight.lng,
+      startFlight.headingDeg,
+      (pct) => setModelProgress(pct),
+      () => setModelReady(true),
+      (err) => setModelError(err.message),
+    );
+    world.setMapMode(mapMode);
+    worldRef.current = world;
+
+    const onResize = () => {
+      world.resize();
+    };
+    window.addEventListener('resize', onResize);
+
+    const onBlur = () => {
+      heldKeysRef.current.clear();
+      inputsRef.current = { pitch: 0, roll: 0, yaw: 0, throttle: 0 };
+    };
+    window.addEventListener('blur', onBlur);
+
+    // -------------------------------------------------------------------------
+    // 2. Main requestAnimationFrame Loop (60fps Physics + Cesium Render + Throttled HUD)
+    // -------------------------------------------------------------------------
+    let frameId = 0;
+    let lastTime = performance.now();
+    let elapsedS = 0;
+    let hudTimer = 0;
+    let disposed = false;
+
+    const scheduleNext = () => {
+      if (disposed) return;
+      if (world.isSoftwareGl) {
+        frameId = window.setTimeout(() => {
+          frameId = requestAnimationFrame(tick);
+        }, 55);
+      } else {
+        frameId = requestAnimationFrame(tick);
+      }
+    };
+
+    const tick = (now: number) => {
+      if (disposed) return;
+      const rawDt = (now - lastTime) / 1000;
+      lastTime = now;
+      const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
+
+      if (phaseRef.current === 'playing') {
+        elapsedS += dt;
+        const keys = heldKeysRef.current;
+        if (keys.size > 0) {
+          inputsRef.current.pitch =
+            (keys.has('ArrowDown') ? 1 : 0) - (keys.has('ArrowUp') ? 1 : 0);
+          inputsRef.current.roll =
+            (keys.has('ArrowRight') ? 1 : 0) - (keys.has('ArrowLeft') ? 1 : 0);
+          inputsRef.current.yaw =
+            (keys.has('KeyD') ? 1 : 0) - (keys.has('KeyA') ? 1 : 0);
+          inputsRef.current.throttle =
+            (keys.has('KeyW') ? 1 : 0) - (keys.has('KeyS') ? 1 : 0);
+        }
+
+        const crashed = stepFlightPhysics(
+          flightRef.current,
+          inputsRef.current,
+          systemsRef.current,
+          autopilotRef.current,
+          windRef.current,
+          dt,
+          elapsedS,
+        );
+
+        audioRef.current?.update(
+          flightRef.current.actualThrust,
+          flightRef.current.airspeedMs * 1.94384,
+          cameraModeRef.current === 'cockpit',
+          flightRef.current.alert,
+        );
+
+        hudTimer += dt;
+        if (hudTimer >= 0.083) {
+          hudTimer = 0;
+          setTelemetry(toHudTelemetry(flightRef.current, windRef.current));
+        }
+
+        if (crashed) {
+          audioRef.current?.playImpact();
+          setCrashReason(flightRef.current.crashReason);
+          setTelemetry(toHudTelemetry(flightRef.current, windRef.current));
+          setPhase('crashed');
+        }
+      }
+
+      world.renderFrame(
+        flightRef.current,
+        cameraModeRef.current,
+        freeCamRef.current,
+        windRef.current,
+        cloudsRef.current,
+        dt,
+      );
+
+      scheduleNext();
+    };
+
+    frameId = requestAnimationFrame(tick);
+
+    return () => {
+      disposed = true;
+      cancelAnimationFrame(frameId);
+      clearTimeout(frameId);
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('blur', onBlur);
+      world.dispose();
+      worldRef.current = null;
+      audio.dispose();
+      audioRef.current = null;
+    };
+    // Mount CesiumJS world once
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const switchCameraMode = useCallback((nextMode: CameraMode) => {
+    audioRef.current?.playClick();
+    if (nextMode === 'free' && cameraModeRef.current !== 'free') {
+      // Seed orbit camera seamlessly behind the tail matching chase view
+      const f = flightRef.current;
+      freeCamRef.current = {
+        azimuthDeg: normalizeDeg(f.headingDeg),
+        elevationDeg: f.onGround ? 11 : 14,
+        distanceM: f.onGround ? 60 : 66,
+      };
+    }
+    setCameraMode(nextMode);
+  }, []);
+
+  const applyPresetAndScenario = useCallback(
+    (preset: LocationPreset, nextScenario: FlightScenario) => {
+      audioRef.current?.playClick();
+      setActivePreset(preset);
+      setScenario(nextScenario);
+      const nextSystems = getScenarioSystems(nextScenario);
+      setSystems(nextSystems);
+      flightRef.current = createScenarioFlightState(preset, nextScenario, groundOffsetRef.current);
+      freeCamRef.current = {
+        azimuthDeg: normalizeDeg(preset.headingDeg),
+        elevationDeg: nextScenario === 'takeoff' ? 11 : 14,
+        distanceM: nextScenario === 'takeoff' ? 60 : 66,
+      };
+      setAutopilot({
+        altHold: false,
+        targetAltFt: Math.round((flightRef.current.tireAltitudeM * 3.28084) / 100) * 100,
+        hdgHold: false,
+        targetHdgDeg: preset.headingDeg,
+      });
+      setCrashReason(null);
+      setTelemetry(toHudTelemetry(flightRef.current, windRef.current));
+      setPhase('playing');
+    },
+    [],
+  );
+
+  // ---------------------------------------------------------------------------
+  // 3. Keyboard Controls
+  // ---------------------------------------------------------------------------
+  useEffect(() => {
+    const flightCodes = new Set([
+      'ArrowUp',
+      'ArrowDown',
+      'ArrowLeft',
+      'ArrowRight',
+      'KeyA',
+      'KeyD',
+      'KeyW',
+      'KeyS',
+    ]);
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+      audioRef.current?.unlock();
+
+      if (flightCodes.has(e.code)) {
+        e.preventDefault();
+        heldKeysRef.current.add(e.code);
+        return;
+      }
+
+      if (e.repeat) return;
+
+      if (e.code === 'KeyC') {
+        const cur = cameraModeRef.current;
+        switchCameraMode(cur === 'chase' ? 'free' : cur === 'free' ? 'cockpit' : 'chase');
+      } else if (e.code === 'KeyG') {
+        if (flightRef.current.onGround) return;
+        audioRef.current?.playClick();
+        setSystems((prev) => ({ ...prev, gearDown: !prev.gearDown }));
+      } else if (e.code === 'KeyF') {
+        audioRef.current?.playClick();
+        const steps: FlapsSetting[] = [0, 15, 30, 40];
+        setSystems((prev) => ({
+          ...prev,
+          flapsDeg: steps[(steps.indexOf(prev.flapsDeg) + 1) % steps.length],
+        }));
+      } else if (e.code === 'KeyB') {
+        audioRef.current?.playClick();
+        const steps: SpoilersMode[] = ['RET', 'ARMED', 'DEPLOY'];
+        setSystems((prev) => ({
+          ...prev,
+          spoilers: steps[(steps.indexOf(prev.spoilers) + 1) % steps.length],
+        }));
+      } else if (e.code === 'KeyH') {
+        setHudHidden((v) => !v);
+      } else if (e.code === 'Escape') {
+        setPhase((prev) => (prev === 'playing' ? 'paused' : prev === 'paused' ? 'playing' : prev));
+      } else if (e.code === 'KeyR' && phaseRef.current === 'playing') {
+        applyPresetAndScenario(activePreset, scenarioRef.current);
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (flightCodes.has(e.code)) {
+        heldKeysRef.current.delete(e.code);
+        const keys = heldKeysRef.current;
+        inputsRef.current.pitch = (keys.has('ArrowDown') ? 1 : 0) - (keys.has('ArrowUp') ? 1 : 0);
+        inputsRef.current.roll = (keys.has('ArrowRight') ? 1 : 0) - (keys.has('ArrowLeft') ? 1 : 0);
+        inputsRef.current.yaw = (keys.has('KeyD') ? 1 : 0) - (keys.has('KeyA') ? 1 : 0);
+        inputsRef.current.throttle = (keys.has('KeyW') ? 1 : 0) - (keys.has('KeyS') ? 1 : 0);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, [activePreset, applyPresetAndScenario, switchCameraMode]);
+
+  // Pure 3D Orbit camera drag/zoom handlers (never affect aircraft heading/direction)
+  const handleFreePointerDown = (e: React.PointerEvent) => {
+    if (cameraModeRef.current !== 'free') return;
+    if ((e.target as HTMLElement).closest('button, input, select')) return;
+    dragStateRef.current = { active: true, lastX: e.clientX, lastY: e.clientY };
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  };
+
+  const handleFreePointerMove = (e: React.PointerEvent) => {
+    if (!dragStateRef.current.active || cameraModeRef.current !== 'free') return;
+    const dx = e.clientX - dragStateRef.current.lastX;
+    const dy = e.clientY - dragStateRef.current.lastY;
+    dragStateRef.current.lastX = e.clientX;
+    dragStateRef.current.lastY = e.clientY;
+    freeCamRef.current.azimuthDeg = normalizeDeg(freeCamRef.current.azimuthDeg - dx * 0.35);
+    freeCamRef.current.elevationDeg = Math.max(
+      2,
+      Math.min(85, freeCamRef.current.elevationDeg + dy * 0.25),
+    );
+  };
+
+  const handleFreePointerUp = () => {
+    dragStateRef.current.active = false;
+  };
+
+  const handleFreeWheel = (e: React.WheelEvent) => {
+    if (cameraModeRef.current !== 'free') return;
+    freeCamRef.current.distanceM = Math.max(
+      28,
+      Math.min(280, freeCamRef.current.distanceM + e.deltaY * 0.08),
+    );
+  };
+
+  // Selecting an airport ALWAYS spawns the aircraft directly ON that runway
+  const handleSelectAirportOnRunway = useCallback(
+    (preset: LocationPreset) => applyPresetAndScenario(preset, 'takeoff'),
+    [applyPresetAndScenario],
+  );
+
+  const handleResetToPreset = useCallback(
+    (preset: LocationPreset) => applyPresetAndScenario(preset, scenarioRef.current),
+    [applyPresetAndScenario],
+  );
+
+  return (
+    <div
+      className="relative w-full h-full overflow-hidden bg-[#7cb3e2]"
+      onPointerDown={handleFreePointerDown}
+      onPointerMove={handleFreePointerMove}
+      onPointerUp={handleFreePointerUp}
+      onPointerCancel={handleFreePointerUp}
+      onWheel={handleFreeWheel}
+    >
+      {/* Layer 1: Native CesiumJS 3D Globe & Aircraft World */}
+      <div
+        ref={cesiumContainerRef}
+        className="absolute inset-0 w-full h-full z-0"
+        aria-label="CesiumJS 3D global flight simulator world"
+      />
+
+      {/* Subtle Orbit-Camera hint when Orbit mode is active */}
+      {cameraMode === 'free' && !hudHidden && phase === 'playing' && (
+        <div className="pointer-events-none fixed top-16 left-1/2 -translate-x-1/2 z-20 px-3 py-1 rounded-xl bg-[#08111f]/82 border border-white/12 text-[11px] font-mono-hud text-slate-200">
+          Drag to orbit · Scroll to zoom
+        </div>
+      )}
+
+      {/* Layer 2: Original AeroStream 3D Flight Deck & Telemetry Bar */}
+      <FlightHud
+        telemetry={telemetry}
+        scenario={scenario}
+        cameraMode={cameraMode}
+        mapMode={mapMode}
+        systems={systems}
+        autopilot={autopilot}
+        wind={wind}
+        groundOffsetM={groundOffsetM}
+        cloudsEnabled={cloudsEnabled}
+        muted={muted}
+        hudHidden={hudHidden}
+        navVisible={navVisible}
+        showMobileControls={showMobileControls}
+        activePreset={activePreset}
+        modelProgress={modelProgress}
+        modelReady={modelReady}
+        modelError={modelError}
+        onSelectScenario={(next) => applyPresetAndScenario(activePreset, next)}
+        onChangeCamera={switchCameraMode}
+        onChangeMapMode={(mode) => {
+          audioRef.current?.playClick();
+          setMapMode(mode);
+        }}
+        onUpdateSystems={(patch) => {
+          audioRef.current?.playClick();
+          setSystems((prev) => ({ ...prev, ...patch }));
+        }}
+        onSetThrottle={(val) => {
+          flightRef.current.throttle = Math.max(0, Math.min(1, val));
+        }}
+        onUpdateAutopilot={(patch) => {
+          audioRef.current?.playClick();
+          setAutopilot((prev) => ({ ...prev, ...patch }));
+        }}
+        onUpdateWind={(patch) => setWind((prev) => ({ ...prev, ...patch }))}
+        onChangeGroundOffset={(offset) => setGroundOffsetM(offset)}
+        onToggleClouds={() => {
+          audioRef.current?.playClick();
+          setCloudsEnabled((v) => !v);
+        }}
+        onToggleMute={() => {
+          const next = !muted;
+          setMuted(next);
+          audioRef.current?.setMuted(next);
+        }}
+        onToggleHud={() => setHudHidden((v) => !v)}
+        onToggleNav={() => {
+          audioRef.current?.playClick();
+          setNavVisible((v) => !v);
+        }}
+        onToggleMobileControls={() => setShowMobileControls((v) => !v)}
+        onSelectLocation={handleSelectAirportOnRunway}
+        onResetFlight={() => applyPresetAndScenario(activePreset, scenarioRef.current)}
+        onPause={() => setPhase('paused')}
+      />
+
+      {/* Touch Flight Controls (Mobile / Toggleable) */}
+      {showMobileControls && phase === 'playing' && !hudHidden && (
+        <MobileControls
+          inputsRef={inputsRef}
+          throttlePct={telemetry.throttlePct}
+          onSetThrottle={(val) => {
+            flightRef.current.throttle = Math.max(0, Math.min(1, val));
+          }}
+        />
+      )}
+
+      {/* Pause / Crash Modal */}
+      {(phase === 'paused' || phase === 'crashed') && (
+        <StatusModal
+          mode={phase}
+          reason={crashReason}
+          telemetry={telemetry}
+          onResume={() => setPhase('playing')}
+          onRestart={() => handleResetToPreset(activePreset)}
+          onHome={onExitHome}
+        />
+      )}
+    </div>
+  );
+}

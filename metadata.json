@@ -1,0 +1,6 @@
+{
+  "name": "AeroStream 3D — Lufthansa A320neo Flight Simulator",
+  "description": "Browser-based global-streaming 3D flight simulator powered by Google Maps Photorealistic 3D Tiles and the Lufthansa Airbus A320-271N.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
