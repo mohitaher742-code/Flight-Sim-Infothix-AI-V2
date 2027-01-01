@@ -1,4 +1,4 @@
-import type { LocationPreset } from '../types/flight';
+import type { AircraftSpec, LocationPreset } from '../types/flight';
 
 /**
  * Published AIP/FAA WGS-84 runway threshold coordinates, TRUE bearings (aligned
@@ -88,14 +88,33 @@ export const LOCATION_PRESETS: LocationPreset[] = [
 export const DEFAULT_PRESET: LocationPreset = LOCATION_PRESETS[0];
 
 /**
- * Only aircraft model requested by the user:
- * Unbranded Airbus A320-271N airframe (all white wireframe lines & livery stripped).
+ * Selectable aircraft models (sharing identical physics, gear retraction,
+ * wheel rotation, daytime outdoor lighting, and camera behavior).
  */
-export const AIRCRAFT_SPEC = {
-  modelUrl: '/models/lufthansa_airbus_a320-271n.glb',
-  name: 'Airbus A320-271N',
-  registration: 'N320AS',
-  lengthM: 37.57,
-  wingspanM: 35.8,
-  heightM: 11.76,
-} as const;
+export const AIRCRAFT_SPECS: AircraftSpec[] = [
+  {
+    id: 'a320neo',
+    modelUrl: '/models/lufthansa_airbus_a320-271n.glb',
+    name: 'Airbus A320-271N',
+    shortName: 'A320neo',
+    registration: 'N320AS',
+    lengthM: 37.57,
+    wingspanM: 35.8,
+    heightM: 11.76,
+    cockpitOffset: [15.2, 0, 4.35],
+  },
+  {
+    id: 'b737max',
+    modelUrl: '/models/air_canada_boeing_737_8_max.glb',
+    name: 'Boeing 737-8 MAX',
+    shortName: '737-8 MAX',
+    registration: 'C-FMAX',
+    lengthM: 39.52,
+    wingspanM: 35.92,
+    heightM: 12.3,
+    cockpitOffset: [16.1, 0, 4.25],
+  },
+];
+
+export const DEFAULT_AIRCRAFT: AircraftSpec = AIRCRAFT_SPECS[0];
+export const AIRCRAFT_SPEC: AircraftSpec = DEFAULT_AIRCRAFT;

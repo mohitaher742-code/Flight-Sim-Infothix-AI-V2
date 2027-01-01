@@ -1,6 +1,8 @@
 import * as Cesium from 'cesium';
+import { buildClean737MaxGlb } from './clean737MaxBuilder';
 import { buildCleanA320Glb, type CleanA320Asset } from './cleanA320Builder';
 import type {
+  AircraftSpec,
   CameraMode,
   FlightPhysicsState,
   FreeCameraState,
@@ -162,6 +164,7 @@ export class CesiumFlightWorld {
 
   private disposed = false;
   private lastSolarNoonLng = Number.NaN;
+  private loadSeq = 0;
 
   // Reusable scratch math objects to keep the 60fps loop allocation-free
   private readonly _pos = new Cesium.Cartesian3();
@@ -186,6 +189,7 @@ export class CesiumFlightWorld {
 
   constructor(
     container: HTMLElement,
+    initialAircraft: AircraftSpec,
     initialLat: number,
     initialLng: number,
     initialHeadingDeg: number,
@@ -289,7 +293,28 @@ export class CesiumFlightWorld {
       ),
     );
 
-    this.loadCleanAircraft(initialLng, initialLat, initialHeadingDeg, onProgress, onReady, onError);
+    this.loadCleanAircraft(
+      initialAircraft,
+      initialLng,
+      initialLat,
+      initialHeadingDeg,
+      onProgress,
+      onReady,
+      onError,
+    );
+  }
+
+  public switchAircraft(
+    aircraft: AircraftSpec,
+    lng: number,
+    lat: number,
+    headingDeg: number,
+    onProgress?: (pct: number) => void,
+    onReady?: () => void,
+    onError?: (err: Error) => void,
+  ): void {
+    if (this.disposed) return;
+    this.loadCleanAircraft(aircraft, lng, lat, headingDeg, onProgress, onReady, onError);
   }
 
   private lockSolarNoon(lngDeg: number): void {
@@ -446,6 +471,7 @@ export class CesiumFlightWorld {
   }
 
   private async loadCleanAircraft(
+    aircraft: AircraftSpec,
     initialLng: number,
     initialLat: number,
     initialHeadingDeg: number,
@@ -453,13 +479,14 @@ export class CesiumFlightWorld {
     onReady?: () => void,
     onError?: (err: Error) => void,
   ): Promise<void> {
+    const seq = ++this.loadSeq;
     try {
-      const asset = await buildCleanA320Glb(onProgress);
-      if (this.disposed) {
+      const builder = aircraft.id === 'b737max' ? buildClean737MaxGlb : buildCleanA320Glb;
+      const asset = await builder(onProgress);
+      if (this.disposed || seq !== this.loadSeq) {
         asset.revoke();
         return;
       }
-      this.cleanAsset = asset;
 
       const initialPos = Cesium.Cartesian3.fromDegrees(initialLng, initialLat, 0);
       const initialHpr = new Cesium.HeadingPitchRoll(
@@ -484,16 +511,32 @@ export class CesiumFlightWorld {
         }),
       });
 
-      if (this.disposed) {
+      if (this.disposed || seq !== this.loadSeq) {
         model.destroy();
+        asset.revoke();
         return;
       }
+
+      // Cleanly remove previous aircraft model & revoke old Blob URL before swapping
+      if (this.aircraftModel) {
+        this.viewer.scene.primitives.remove(this.aircraftModel);
+        this.aircraftModel = null;
+      }
+      this.cleanAsset?.revoke();
+      this.cleanAsset = asset;
+      this.gearNodes = [];
+      this.wheelNodes = [];
+      this.lastRetract = -1;
+      this.lastHideGear = false;
+      this._cockpitLocal.x = asset.cockpitOffset[0];
+      this._cockpitLocal.y = asset.cockpitOffset[1];
+      this._cockpitLocal.z = asset.cockpitOffset[2];
 
       this.viewer.scene.primitives.add(model);
       this.aircraftModel = model;
 
       const finalizeModel = () => {
-        if (this.disposed) return;
+        if (this.disposed || seq !== this.loadSeq) return;
         this.bindGearAndWheelNodes(model, asset);
         onProgress?.(100);
         onReady?.();
@@ -502,8 +545,8 @@ export class CesiumFlightWorld {
       model.readyEvent.addEventListener(finalizeModel);
       if (model.ready) finalizeModel();
     } catch (err) {
-      if (!this.disposed) {
-        onError?.(err instanceof Error ? err : new Error('Failed to load Cesium A320 model'));
+      if (!this.disposed && seq === this.loadSeq) {
+        onError?.(err instanceof Error ? err : new Error(`Failed to load ${aircraft.name} model`));
       }
     }
   }
@@ -516,9 +559,24 @@ export class CesiumFlightWorld {
         maxAngleRad: number;
         liftZ: number;
       }[] = [
-        { name: 'GearNose', axis: Cesium.Cartesian3.UNIT_X, maxAngleRad: 1.65, liftZ: 18 },
-        { name: 'GearLeft', axis: Cesium.Cartesian3.UNIT_Y, maxAngleRad: -1.56, liftZ: 20 },
-        { name: 'GearRight', axis: Cesium.Cartesian3.UNIT_Y, maxAngleRad: 1.56, liftZ: 20 },
+        {
+          name: 'GearNose',
+          axis: Cesium.Cartesian3.UNIT_X,
+          maxAngleRad: 1.65,
+          liftZ: asset.gearLiftNoseRaw,
+        },
+        {
+          name: 'GearLeft',
+          axis: Cesium.Cartesian3.UNIT_Y,
+          maxAngleRad: -1.56,
+          liftZ: asset.gearLiftMainRaw,
+        },
+        {
+          name: 'GearRight',
+          axis: Cesium.Cartesian3.UNIT_Y,
+          maxAngleRad: 1.56,
+          liftZ: asset.gearLiftMainRaw,
+        },
       ];
       for (const s of gearSpecs) {
         const node = model.getNode(s.name);

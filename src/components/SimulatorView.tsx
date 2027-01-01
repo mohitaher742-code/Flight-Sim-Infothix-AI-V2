@@ -8,6 +8,7 @@ import {
   toHudTelemetry,
 } from '../engine/flightPhysics';
 import type {
+  AircraftSpec,
   AircraftSystemsState,
   AutopilotState,
   CameraMode,
@@ -28,8 +29,10 @@ import { MobileControls } from './MobileControls';
 import { StatusModal } from './StatusModal';
 
 interface SimulatorViewProps {
+  initialAircraft: AircraftSpec;
   initialPreset: LocationPreset;
   initialScenario?: FlightScenario;
+  onAircraftChange: (aircraft: AircraftSpec) => void;
   onExitHome: () => void;
 }
 
@@ -39,8 +42,10 @@ function normalizeDeg(deg: number): number {
 }
 
 export function SimulatorView({
+  initialAircraft,
   initialPreset,
   initialScenario = 'takeoff',
+  onAircraftChange,
   onExitHome,
 }: SimulatorViewProps) {
   const cesiumContainerRef = useRef<HTMLDivElement | null>(null);
@@ -60,13 +65,11 @@ export function SimulatorView({
     elevationDeg: 14,
     distanceM: 64,
   });
-  const dragStateRef = useRef<{ active: boolean; lastX: number; lastY: number }>({
-    active: false,
-    lastX: 0,
-    lastY: 0,
-  });
+  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const lastPinchDistRef = useRef<number | null>(null);
 
   // React UI state (updated strictly by user actions or throttled ~12Hz telemetry snapshots)
+  const [activeAircraft, setActiveAircraft] = useState<AircraftSpec>(initialAircraft);
   const [activePreset, setActivePreset] = useState<LocationPreset>(initialPreset);
   const [scenario, setScenario] = useState<FlightScenario>(initialScenario);
   const [groundOffsetM, setGroundOffsetM] = useState<number>(0);
@@ -140,6 +143,7 @@ export function SimulatorView({
     const startFlight = flightRef.current;
     const world = new CesiumFlightWorld(
       container,
+      initialAircraft,
       startFlight.lat,
       startFlight.lng,
       startFlight.headingDeg,
@@ -379,20 +383,41 @@ export function SimulatorView({
     };
   }, [activePreset, applyPresetAndScenario, switchCameraMode]);
 
-  // Pure 3D Orbit camera drag/zoom handlers (never affect aircraft heading/direction)
+  // Pure 3D Orbit camera drag + 2-finger pinch-to-zoom handlers (never affect aircraft heading)
   const handleFreePointerDown = (e: React.PointerEvent) => {
     if (cameraModeRef.current !== 'free') return;
-    if ((e.target as HTMLElement).closest('button, input, select')) return;
-    dragStateRef.current = { active: true, lastX: e.clientX, lastY: e.clientY };
+    if ((e.target as HTMLElement).closest('button, input, select, [role="application"]')) return;
+    activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    if (activePointersRef.current.size === 2) {
+      const pts = Array.from(activePointersRef.current.values());
+      lastPinchDistRef.current = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+    }
   };
 
   const handleFreePointerMove = (e: React.PointerEvent) => {
-    if (!dragStateRef.current.active || cameraModeRef.current !== 'free') return;
-    const dx = e.clientX - dragStateRef.current.lastX;
-    const dy = e.clientY - dragStateRef.current.lastY;
-    dragStateRef.current.lastX = e.clientX;
-    dragStateRef.current.lastY = e.clientY;
+    if (cameraModeRef.current !== 'free') return;
+    const prev = activePointersRef.current.get(e.pointerId);
+    if (!prev) return;
+
+    const dx = e.clientX - prev.x;
+    const dy = e.clientY - prev.y;
+    activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (activePointersRef.current.size >= 2) {
+      const pts = Array.from(activePointersRef.current.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      if (lastPinchDistRef.current !== null) {
+        const delta = lastPinchDistRef.current - dist;
+        freeCamRef.current.distanceM = Math.max(
+          28,
+          Math.min(280, freeCamRef.current.distanceM + delta * 0.35),
+        );
+      }
+      lastPinchDistRef.current = dist;
+      return;
+    }
+
     freeCamRef.current.azimuthDeg = normalizeDeg(freeCamRef.current.azimuthDeg - dx * 0.35);
     freeCamRef.current.elevationDeg = Math.max(
       2,
@@ -400,8 +425,11 @@ export function SimulatorView({
     );
   };
 
-  const handleFreePointerUp = () => {
-    dragStateRef.current.active = false;
+  const handleFreePointerUp = (e: React.PointerEvent) => {
+    activePointersRef.current.delete(e.pointerId);
+    if (activePointersRef.current.size < 2) {
+      lastPinchDistRef.current = null;
+    }
   };
 
   const handleFreeWheel = (e: React.WheelEvent) => {
@@ -411,6 +439,29 @@ export function SimulatorView({
       Math.min(280, freeCamRef.current.distanceM + e.deltaY * 0.08),
     );
   };
+
+  const handleSelectAircraft = useCallback(
+    (nextAircraft: AircraftSpec) => {
+      if (nextAircraft.id === activeAircraft.id) return;
+      audioRef.current?.playClick();
+      setActiveAircraft(nextAircraft);
+      onAircraftChange(nextAircraft);
+      setModelReady(false);
+      setModelError(null);
+      setModelProgress(0);
+      const f = flightRef.current;
+      worldRef.current?.switchAircraft(
+        nextAircraft,
+        f.lng,
+        f.lat,
+        f.headingDeg,
+        (pct) => setModelProgress(pct),
+        () => setModelReady(true),
+        (err) => setModelError(err.message),
+      );
+    },
+    [activeAircraft.id, onAircraftChange],
+  );
 
   // Selecting an airport ALWAYS spawns the aircraft directly ON that runway
   const handleSelectAirportOnRunway = useCallback(
@@ -425,7 +476,7 @@ export function SimulatorView({
 
   return (
     <div
-      className="relative w-full h-full overflow-hidden bg-[#7cb3e2]"
+      className="relative w-full h-[100dvh] overflow-hidden bg-[#7cb3e2] touch-none select-none"
       onPointerDown={handleFreePointerDown}
       onPointerMove={handleFreePointerMove}
       onPointerUp={handleFreePointerUp}
@@ -441,8 +492,9 @@ export function SimulatorView({
 
       {/* Subtle Orbit-Camera hint when Orbit mode is active */}
       {cameraMode === 'free' && !hudHidden && phase === 'playing' && (
-        <div className="pointer-events-none fixed top-16 left-1/2 -translate-x-1/2 z-20 px-3 py-1 rounded-xl bg-[#08111f]/82 border border-white/12 text-[11px] font-mono-hud text-slate-200">
-          Drag to orbit · Scroll to zoom
+        <div className="pointer-events-none fixed top-16 left-1/2 -translate-x-1/2 z-20 px-3 py-1 rounded-xl bg-[#08111f]/82 border border-white/12 text-[11px] font-mono-hud text-slate-200 whitespace-nowrap">
+          <span className="sm:hidden">Drag to orbit · Pinch to zoom</span>
+          <span className="hidden sm:inline">Drag to orbit · Scroll to zoom</span>
         </div>
       )}
 
@@ -461,10 +513,12 @@ export function SimulatorView({
         hudHidden={hudHidden}
         navVisible={navVisible}
         showMobileControls={showMobileControls}
+        activeAircraft={activeAircraft}
         activePreset={activePreset}
         modelProgress={modelProgress}
         modelReady={modelReady}
         modelError={modelError}
+        onSelectAircraft={handleSelectAircraft}
         onSelectScenario={(next) => applyPresetAndScenario(activePreset, next)}
         onChangeCamera={switchCameraMode}
         onChangeMapMode={(mode) => {
@@ -519,6 +573,7 @@ export function SimulatorView({
       {(phase === 'paused' || phase === 'crashed') && (
         <StatusModal
           mode={phase}
+          aircraft={activeAircraft}
           reason={crashReason}
           telemetry={telemetry}
           onResume={() => setPhase('playing')}

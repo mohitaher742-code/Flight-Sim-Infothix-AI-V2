@@ -2,6 +2,20 @@ export type CameraMode = 'chase' | 'cockpit' | 'free';
 
 export type MapStyleMode = 'SATELLITE' | 'HYBRID';
 
+export type AircraftId = 'a320neo' | 'b737max';
+
+export interface AircraftSpec {
+  id: AircraftId;
+  modelUrl: string;
+  name: string;
+  shortName: string;
+  registration: string;
+  lengthM: number;
+  wingspanM: number;
+  heightM: number;
+  cockpitOffset: [number, number, number];
+}
+
 export type FlightAlert = 'none' | 'stall' | 'terrain' | 'overspeed';
 
 export type SimPhase = 'home' | 'playing' | 'paused' | 'crashed';

@@ -149,6 +149,11 @@ export interface CleanA320Asset {
   /** Real scaled radii in meters of the existing nose and main wheels for accurate spin speed */
   noseWheelRadiusM: number;
   mainWheelRadiusM: number;
+  /** Raw model-space upward lift applied during gear retraction so gear tucks cleanly in belly */
+  gearLiftNoseRaw: number;
+  gearLiftMainRaw: number;
+  /** Cockpit camera eye position in Cesium local aircraft coordinates [x, y, z] */
+  cockpitOffset: [number, number, number];
   /** Release the Blob URL when disposing the Cesium viewer */
   revoke: () => void;
 }
@@ -428,6 +433,9 @@ export function buildCleanA320Glb(onProgress?: (pct: number) => void): Promise<C
                 heightM,
                 noseWheelRadiusM,
                 mainWheelRadiusM,
+                gearLiftNoseRaw: 18,
+                gearLiftMainRaw: 20,
+                cockpitOffset: AIRCRAFT_SPEC.cockpitOffset,
                 revoke: () => URL.revokeObjectURL(url),
               });
             },

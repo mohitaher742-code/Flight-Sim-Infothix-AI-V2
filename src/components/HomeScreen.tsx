@@ -7,12 +7,14 @@ import {
   PlaneLanding,
   PlaneTakeoff,
 } from 'lucide-react';
-import { AIRCRAFT_SPEC, LOCATION_PRESETS } from '../data/airports';
-import type { FlightScenario, LocationPreset } from '../types/flight';
+import { AIRCRAFT_SPECS, LOCATION_PRESETS } from '../data/airports';
+import type { AircraftSpec, FlightScenario, LocationPreset } from '../types/flight';
 
 interface HomeScreenProps {
+  selectedAircraft: AircraftSpec;
   selectedPreset: LocationPreset;
   selectedScenario: FlightScenario;
+  onSelectAircraft: (aircraft: AircraftSpec) => void;
   onSelectPreset: (preset: LocationPreset) => void;
   onSelectScenario: (scenario: FlightScenario) => void;
   onLaunch: () => void;
@@ -28,19 +30,21 @@ const SCENARIO_OPTIONS: {
 }[] = [
   { id: 'takeoff', label: 'Takeoff', desc: 'On runway', icon: PlaneTakeoff },
   { id: 'cruise', label: 'Cruise', desc: 'Airborne', icon: Navigation },
-  { id: 'landing', label: 'Landing', desc: 'Final approach', icon: PlaneLanding },
+  { id: 'landing', label: 'Landing', desc: 'Approach', icon: PlaneLanding },
 ];
 
 export function HomeScreen({
+  selectedAircraft,
   selectedPreset,
   selectedScenario,
+  onSelectAircraft,
   onSelectPreset,
   onSelectScenario,
   onLaunch,
 }: HomeScreenProps) {
   const [imgFailed, setImgFailed] = useState(false);
 
-  // Allow Enter or Space to launch immediately
+  // Allow Enter or Space to launch immediately on desktop keyboards
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Enter' || e.key === ' ') {
@@ -55,49 +59,57 @@ export function HomeScreen({
   }, [onLaunch]);
 
   return (
-    <div className="relative w-full h-full overflow-hidden bg-[#06101f] text-white">
-      {/* Full-bleed atmospheric A320neo hero photograph */}
+    <div className="relative w-full h-[100dvh] overflow-y-auto overflow-x-hidden bg-[#06101f] text-white">
+      {/* Full-bleed atmospheric hero photograph fixed behind scrollable mobile content */}
       {!imgFailed ? (
         <img
           src={HERO_IMAGE}
-          alt="Airbus A320-271N cruising above sunlit mountains and clouds"
+          alt="Airliner cruising above sunlit mountains and clouds"
           referrerPolicy="no-referrer"
           onError={() => setImgFailed(true)}
-          className="absolute inset-0 w-full h-full object-cover object-right scale-[1.01]"
+          className="fixed inset-0 w-full h-full object-cover object-center sm:object-right scale-[1.01] pointer-events-none"
         />
       ) : (
         <div
           aria-hidden="true"
-          className="absolute inset-0 bg-gradient-to-br from-[#07162d] via-[#122e54] to-[#1e3a5f]"
+          className="fixed inset-0 bg-gradient-to-br from-[#07162d] via-[#122e54] to-[#1e3a5f] pointer-events-none"
         />
       )}
 
-      {/* Measured contrast scrim over the calm left third so typography stays crisp */}
+      {/* Contrast scrim ensuring crisp text readability on narrow phones and desktops */}
       <div
         aria-hidden="true"
-        className="absolute inset-0 bg-gradient-to-r from-[#050d1a]/92 via-[#050d1a]/62 to-transparent"
+        className="fixed inset-0 bg-gradient-to-r from-[#050d1a]/94 via-[#050d1a]/75 to-[#050d1a]/35 sm:via-[#050d1a]/62 sm:to-transparent pointer-events-none"
       />
       <div
         aria-hidden="true"
-        className="absolute inset-0 bg-gradient-to-t from-[#050d1a]/82 via-transparent to-[#050d1a]/30"
+        className="fixed inset-0 bg-gradient-to-t from-[#050d1a]/90 via-transparent to-[#050d1a]/35 pointer-events-none"
       />
 
-      {/* Foreground Title Shell */}
-      <div className="relative z-10 flex flex-col justify-between w-full h-full p-8 md:p-14 max-w-4xl">
+      {/* Foreground Title Shell (safe-area padded & scrollable on short landscape phones) */}
+      <div
+        className="relative z-10 flex flex-col justify-between min-h-[100dvh] w-full max-w-4xl px-4 py-5 sm:p-8 md:p-14"
+        style={{
+          paddingTop: 'max(20px, env(safe-area-inset-top))',
+          paddingBottom: 'max(20px, env(safe-area-inset-bottom))',
+          paddingLeft: 'max(16px, env(safe-area-inset-left))',
+          paddingRight: 'max(16px, env(safe-area-inset-right))',
+        }}
+      >
         {/* Top quiet unbranded aircraft identifier */}
-        <div className="flex items-center gap-3 text-xs tracking-wider text-slate-300 font-medium">
-          <span>{AIRCRAFT_SPEC.name}</span>
+        <div className="flex items-center gap-2.5 text-[11px] sm:text-xs tracking-wider text-slate-300 font-medium">
+          <span className="truncate">{selectedAircraft.name}</span>
           <span aria-hidden="true" className="text-slate-500">·</span>
-          <span className="font-mono-hud text-sky-400">{AIRCRAFT_SPEC.registration}</span>
+          <span className="font-mono-hud text-sky-400 shrink-0">{selectedAircraft.registration}</span>
         </div>
 
         {/* Center Hero Lockup + Selectors + Launch Action */}
-        <div className="my-auto py-6 max-w-xl">
+        <div className="my-4 sm:my-auto py-3 sm:py-6 max-w-xl">
           {/* Bespoke inline SVG Brand Lockup */}
-          <div className="mb-4">
+          <div className="mb-3 sm:mb-4">
             <svg
               viewBox="0 0 380 86"
-              className="w-[290px] sm:w-[360px] h-auto"
+              className="w-[220px] sm:w-[320px] md:w-[360px] h-auto"
               role="img"
               aria-label="AeroStream 3D"
             >
@@ -133,14 +145,48 @@ export function HomeScreen({
             </svg>
           </div>
 
-          <p className="text-sm sm:text-base text-slate-200 leading-relaxed max-w-lg mb-6">
-            Fly an unbranded Airbus A320-271N across real-world satellite imagery on a live
+          <p className="text-xs sm:text-base text-slate-200 leading-relaxed max-w-lg mb-4 sm:mb-5">
+            Fly an unbranded {selectedAircraft.name} across real-world satellite imagery on a live
             global 3D CesiumJS globe.
           </p>
 
+          {/* Aircraft Selector */}
+          <div className="mb-3.5 sm:mb-4">
+            <div className="text-[11px] sm:text-xs text-slate-400 mb-1.5 sm:mb-2 font-medium">
+              Aircraft
+            </div>
+            <div className="grid grid-cols-1 min-[400px]:grid-cols-2 gap-2 max-w-lg">
+              {AIRCRAFT_SPECS.map((ac) => {
+                const active = ac.id === selectedAircraft.id;
+                return (
+                  <button
+                    key={ac.id}
+                    type="button"
+                    onClick={() => onSelectAircraft(ac)}
+                    className={`min-h-[44px] flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-left transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-sky-500/20 border-sky-400 text-white'
+                        : 'bg-[#071222]/80 border-white/12 text-slate-300 hover:border-white/30 hover:text-white'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Plane className={`w-3.5 h-3.5 shrink-0 ${active ? 'text-sky-300' : 'text-slate-400'}`} />
+                      <span className="text-xs font-semibold truncate">{ac.name}</span>
+                    </div>
+                    <span className={`font-mono-hud text-[10px] shrink-0 ${active ? 'text-sky-300' : 'text-slate-400'}`}>
+                      {ac.registration}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           {/* Flight Phase Selector */}
-          <div className="mb-5">
-            <div className="text-xs text-slate-400 mb-2.5 font-medium">Flight phase</div>
+          <div className="mb-3.5 sm:mb-5">
+            <div className="text-[11px] sm:text-xs text-slate-400 mb-1.5 sm:mb-2.5 font-medium">
+              Flight phase
+            </div>
             <div className="grid grid-cols-3 gap-2 max-w-lg">
               {SCENARIO_OPTIONS.map((opt) => {
                 const Icon = opt.icon;
@@ -150,16 +196,16 @@ export function HomeScreen({
                     key={opt.id}
                     type="button"
                     onClick={() => onSelectScenario(opt.id)}
-                    className={`flex items-center gap-2.5 px-3 py-2.5 rounded-xl border text-left transition-colors cursor-pointer ${
+                    className={`min-h-[48px] flex flex-col sm:flex-row items-center sm:items-center justify-center sm:justify-start gap-1 sm:gap-2.5 px-2 sm:px-3 py-2 rounded-xl border text-center sm:text-left transition-colors cursor-pointer ${
                       active
                         ? 'bg-sky-500/20 border-sky-400 text-white'
-                        : 'bg-[#071222]/75 border-white/12 text-slate-300 hover:border-white/30 hover:text-white'
+                        : 'bg-[#071222]/80 border-white/12 text-slate-300 hover:border-white/30 hover:text-white'
                     }`}
                   >
                     <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-sky-300' : 'text-slate-400'}`} />
                     <div className="min-w-0">
-                      <div className="text-xs font-semibold">{opt.label}</div>
-                      <div className="text-[10px] text-slate-400 truncate">{opt.desc}</div>
+                      <div className="text-[11px] sm:text-xs font-semibold leading-tight">{opt.label}</div>
+                      <div className="hidden sm:block text-[10px] text-slate-400 truncate">{opt.desc}</div>
                     </div>
                   </button>
                 );
@@ -168,8 +214,8 @@ export function HomeScreen({
           </div>
 
           {/* Departure Corridor Selector */}
-          <div className="mb-7">
-            <div className="flex items-center gap-2 text-xs text-slate-400 mb-2.5 font-medium">
+          <div className="mb-5 sm:mb-7">
+            <div className="flex items-center gap-2 text-[11px] sm:text-xs text-slate-400 mb-1.5 sm:mb-2.5 font-medium">
               <Compass className="w-3.5 h-3.5 text-sky-400" />
               <span>Airport</span>
             </div>
@@ -181,14 +227,14 @@ export function HomeScreen({
                     key={preset.id}
                     type="button"
                     onClick={() => onSelectPreset(preset)}
-                    className={`text-left px-3 py-2 rounded-xl border transition-colors cursor-pointer ${
+                    className={`min-h-[42px] text-left px-2.5 sm:px-3 py-2 rounded-xl border transition-colors cursor-pointer ${
                       active
                         ? 'bg-sky-500/20 border-sky-400 text-white'
-                        : 'bg-[#071222]/75 border-white/12 text-slate-300 hover:border-white/30 hover:text-white'
+                        : 'bg-[#071222]/80 border-white/12 text-slate-300 hover:border-white/30 hover:text-white'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-1">
-                      <span className="text-xs font-semibold truncate">{preset.name}</span>
+                      <span className="text-[11px] sm:text-xs font-semibold truncate">{preset.name}</span>
                       <span
                         className={`font-mono-hud text-[10px] shrink-0 ${
                           active ? 'text-sky-300' : 'text-slate-400'
@@ -204,24 +250,31 @@ export function HomeScreen({
           </div>
 
           {/* Primary CTA */}
-          <div className="flex flex-wrap items-center gap-5">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-5">
             <button
               type="button"
               onClick={onLaunch}
-              className="group inline-flex items-center gap-3 px-7 py-3.5 rounded-xl bg-sky-400 hover:bg-sky-300 active:scale-[0.99] text-[#05101f] font-display font-bold text-base tracking-wide transition-all cursor-pointer shadow-lg shadow-black/30 whitespace-nowrap"
+              className="group w-full sm:w-auto min-h-[48px] inline-flex items-center justify-center gap-3 px-7 py-3.5 rounded-xl bg-sky-400 hover:bg-sky-300 active:scale-[0.99] text-[#05101f] font-display font-bold text-base tracking-wide transition-all cursor-pointer shadow-lg shadow-black/30 whitespace-nowrap"
             >
               <Plane className="w-4 h-4 -rotate-12 transition-transform group-hover:translate-x-0.5" />
               <span>Launch Simulator</span>
               <ChevronRight className="w-4 h-4 transition-transform group-hover:translate-x-0.5" />
             </button>
-            <div className="text-xs text-slate-300 font-mono-hud">
+            <div className="text-[11px] sm:text-xs text-slate-300 font-mono-hud text-center sm:text-left">
               CesiumJS · Global 3D Satellite Globe
             </div>
           </div>
         </div>
 
-        {/* Bottom single flat control-hint line */}
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-300/90 font-mono-hud">
+        {/* Bottom control hints (touch on mobile, keyboard on desktop) */}
+        <div className="flex sm:hidden flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[11px] text-slate-300/90 font-mono-hud pt-2">
+          <span>Virtual Yoke</span>
+          <span aria-hidden="true" className="text-slate-600">·</span>
+          <span>Orbit Drag</span>
+          <span aria-hidden="true" className="text-slate-600">·</span>
+          <span>Pinch Zoom</span>
+        </div>
+        <div className="hidden sm:flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-300/90 font-mono-hud">
           <span>Arrows Pitch &amp; Roll</span>
           <span aria-hidden="true" className="text-slate-600">·</span>
           <span>A/D Yaw</span>
@@ -229,6 +282,8 @@ export function HomeScreen({
           <span>W/S Throttle</span>
           <span aria-hidden="true" className="text-slate-600">·</span>
           <span>C Camera</span>
+          <span aria-hidden="true" className="text-slate-600">·</span>
+          <span>G Gear</span>
           <span aria-hidden="true" className="text-slate-600">·</span>
           <span>H Hide HUD</span>
           <span aria-hidden="true" className="text-slate-600">·</span>
