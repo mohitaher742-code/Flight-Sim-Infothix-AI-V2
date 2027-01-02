@@ -1,3 +1,5 @@
+import a320Thumb from '../assets/images/a320neo_studio_thumb_1798836087686.jpg';
+import b737Thumb from '../assets/images/b737max_studio_thumb_1798836097484.jpg';
 import type { AircraftSpec, LocationPreset } from '../types/flight';
 
 /**
@@ -95,6 +97,7 @@ export const AIRCRAFT_SPECS: AircraftSpec[] = [
   {
     id: 'a320neo',
     modelUrl: '/models/lufthansa_airbus_a320-271n.glb',
+    thumbnailUrl: a320Thumb,
     name: 'Airbus A320-271N',
     shortName: 'A320neo',
     registration: 'N320AS',
@@ -106,6 +109,7 @@ export const AIRCRAFT_SPECS: AircraftSpec[] = [
   {
     id: 'b737max',
     modelUrl: '/models/air_canada_boeing_737_8_max.glb',
+    thumbnailUrl: b737Thumb,
     name: 'Boeing 737-8 MAX',
     shortName: '737-8 MAX',
     registration: 'C-FMAX',

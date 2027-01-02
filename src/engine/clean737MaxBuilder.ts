@@ -3,6 +3,7 @@ import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { AIRCRAFT_SPECS } from '../data/airports';
 import type { CleanA320Asset } from './cleanA320Builder';
+import { buildWingFlexRig } from './wingFlexRig';
 
 /**
  * Pure existing wheel/tire/rim/hubcap materials ONLY — zero added geometry.
@@ -31,6 +32,93 @@ const B737_STRUT_CANDIDATE_MATERIALS = new Set([
   'wing1',
   'lightwindowsgear1',
 ]);
+
+/** Pure existing Boeing 737-8 MAX fan blade & spinner materials (zero stationary nacelle/inlet walls) */
+const B737_FAN_MATERIALS = new Set([
+  'Color_001', // flat fan blade disc + spinner cone
+  'Color_005', // spinner cone spiral
+  'material_53', // spinner cone body
+  'material_41', // inner fan blade backing (strictly y >= 779, r < 120)
+]);
+
+type FanZone = 'body' | 'fanL' | 'fanR';
+
+function classifyB737FanTriangle(
+  cx: number,
+  cy: number,
+  cz: number,
+  matName: string,
+): FanZone {
+  const rL = Math.hypot(cx - 38.57, cz - 219.63);
+  const rR = Math.hypot(cx - 1375.23, cz - 219.63);
+  const side: FanZone = rL < rR ? 'fanL' : 'fanR';
+  const r = Math.min(rL, rR);
+
+  if (matName === 'Color_001') {
+    return r < 128 && cy >= 722 && cy <= 790 ? side : 'body';
+  }
+  if (matName === 'Color_005') {
+    return r < 45 && cy >= 722 && cy <= 810 ? side : 'body';
+  }
+  if (matName === 'material_53') {
+    return r < 45 && cy >= 726 && cy <= 810 ? side : 'body';
+  }
+  if (matName === 'material_41') {
+    return r < 120 && cy >= 779 && cy <= 802 ? side : 'body';
+  }
+  return 'body';
+}
+
+function splitFanGeometry(
+  geom: THREE.BufferGeometry,
+  classifier: (cx: number, cy: number, cz: number) => FanZone,
+): Record<FanZone, THREE.BufferGeometry | null> {
+  const posAttr = geom.getAttribute('position');
+  const normAttr = geom.getAttribute('normal');
+  const uvAttr = geom.getAttribute('uv');
+  const index = geom.getIndex();
+
+  const buckets: Record<FanZone, { pos: number[]; norm: number[]; uv: number[] }> = {
+    body: { pos: [], norm: [], uv: [] },
+    fanL: { pos: [], norm: [], uv: [] },
+    fanR: { pos: [], norm: [], uv: [] },
+  };
+
+  const triCount = index ? Math.floor(index.count / 3) : Math.floor(posAttr.count / 3);
+  for (let t = 0; t < triCount; t++) {
+    const i0 = index ? index.getX(t * 3) : t * 3;
+    const i1 = index ? index.getX(t * 3 + 1) : t * 3 + 1;
+    const i2 = index ? index.getX(t * 3 + 2) : t * 3 + 2;
+
+    const cx = (posAttr.getX(i0) + posAttr.getX(i1) + posAttr.getX(i2)) / 3;
+    const cy = (posAttr.getY(i0) + posAttr.getY(i1) + posAttr.getY(i2)) / 3;
+    const cz = (posAttr.getZ(i0) + posAttr.getZ(i1) + posAttr.getZ(i2)) / 3;
+
+    const b = buckets[classifier(cx, cy, cz)];
+    for (const vi of [i0, i1, i2]) {
+      b.pos.push(posAttr.getX(vi), posAttr.getY(vi), posAttr.getZ(vi));
+      if (normAttr) b.norm.push(normAttr.getX(vi), normAttr.getY(vi), normAttr.getZ(vi));
+      if (uvAttr) b.uv.push(uvAttr.getX(vi), uvAttr.getY(vi));
+    }
+  }
+
+  const out: Record<FanZone, THREE.BufferGeometry | null> = {
+    body: null,
+    fanL: null,
+    fanR: null,
+  };
+  for (const zone of ['body', 'fanL', 'fanR'] as const) {
+    const b = buckets[zone];
+    if (b.pos.length === 0) continue;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(b.pos, 3));
+    if (b.norm.length > 0) g.setAttribute('normal', new THREE.Float32BufferAttribute(b.norm, 3));
+    else g.computeVertexNormals();
+    if (b.uv.length > 0) g.setAttribute('uv', new THREE.Float32BufferAttribute(b.uv, 2));
+    out[zone] = g;
+  }
+  return out;
+}
 
 /**
  * Air Canada livery, text, logos, decals, and bright white base paint.
@@ -503,13 +591,25 @@ export function buildClean737MaxGlb(onProgress?: (pct: number) => void): Promise
 
             const wheelGroup = new THREE.Group();
             wheelGroup.name = wheelName;
-            wheelGroup.position.copy(c).sub(gearPivotsRaw[zone]);
 
             for (const p of parts) {
               p.geom.translate(-c.x, -c.y, -c.z);
               wheelGroup.add(new THREE.Mesh(p.geom, p.mat));
             }
-            gearHolders[zone].add(wheelGroup);
+
+            if (zone === 'nose') {
+              // Dedicated vertical-axis steering pivot nested inside GearNose so wheels
+              // steer slowly around UNIT_Z while spinning around UNIT_X and retracting together.
+              const steerGroup = new THREE.Group();
+              steerGroup.name = 'NoseSteer';
+              steerGroup.position.copy(c).sub(gearPivotsRaw.nose);
+              wheelGroup.position.set(0, 0, 0);
+              steerGroup.add(wheelGroup);
+              gearHolders.nose.add(steerGroup);
+            } else {
+              wheelGroup.position.copy(c).sub(gearPivotsRaw[zone]);
+              gearHolders[zone].add(wheelGroup);
+            }
 
             const rawRadius = Math.max(s.y, s.z) * 0.5;
             return Math.max(0.25, rawRadius * scale);
@@ -524,6 +624,66 @@ export function buildClean737MaxGlb(onProgress?: (pct: number) => void): Promise
           gearParent.add(gearHolders.nose);
           gearParent.add(gearHolders.left);
           gearParent.add(gearHolders.right);
+
+          // 3a. Extract existing left & right LEAP-1B engine fan blades + spinner cones into
+          //     axis-centered groups (`EngineFanLeft`, `EngineFanRight`) that spin around UNIT_Y.
+          const fanCentersRaw: Record<'fanL' | 'fanR', THREE.Vector3> = {
+            fanL: new THREE.Vector3(38.57, 752.74, 219.63),
+            fanR: new THREE.Vector3(1375.23, 752.74, 219.63),
+          };
+          const fanHolders: Record<'fanL' | 'fanR', THREE.Group> = {
+            fanL: new THREE.Group(),
+            fanR: new THREE.Group(),
+          };
+          fanHolders.fanL.name = 'EngineFanLeft';
+          fanHolders.fanR.name = 'EngineFanRight';
+          fanHolders.fanL.position.copy(fanCentersRaw.fanL);
+          fanHolders.fanR.position.copy(fanCentersRaw.fanR);
+
+          for (const mesh of meshList) {
+            if (!mesh.parent) continue;
+            const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+            const matName = mat?.name ?? '';
+            if (!B737_FAN_MATERIALS.has(matName)) continue;
+
+            const split = splitFanGeometry(mesh.geometry, (cx, cy, cz) =>
+              classifyB737FanTriangle(cx, cy, cz, matName),
+            );
+            if (!split.fanL && !split.fanR) continue;
+
+            for (const side of ['fanL', 'fanR'] as const) {
+              const g = split[side];
+              if (!g) continue;
+              const p = fanCentersRaw[side];
+              g.translate(-p.x, -p.y, -p.z);
+              fanHolders[side].add(new THREE.Mesh(g, mesh.material));
+            }
+
+            if (split.body) {
+              mesh.geometry.dispose();
+              mesh.geometry = split.body;
+            } else {
+              mesh.parent.remove(mesh);
+              mesh.geometry.dispose();
+            }
+          }
+          if (fanHolders.fanL.children.length > 0) gearParent.add(fanHolders.fanL);
+          if (fanHolders.fanR.children.length > 0) gearParent.add(fanHolders.fanR);
+
+          // 3b. Watertight hierarchical wing-flex rig outboard of engines (dx > 860, excludes tail)
+          const wingRig = buildWingFlexRig(meshList, gearParent, {
+            centerX: 706.9,
+            yMin: 1000,
+            yMax: 2450,
+            leftPrefix: 'WingLeft',
+            rightPrefix: 'WingRight',
+            stations: [
+              { dx: 860, avgY: 1670.5, avgZ: 378.2 },
+              { dx: 1240, avgY: 1662.0, avgZ: 446.6 },
+              { dx: 1620, avgY: 1755.0, avgZ: 481.2 },
+              { dx: 2000, avgY: 1895.0, avgZ: 529.6 },
+            ],
+          });
 
           // 4. Normalize scale, center XZ, orient nose along +X (right +Z, up +Y),
           //    and shift Y so extended tire bottoms sit EXACTLY on y = 0.000m.
@@ -578,6 +738,7 @@ export function buildClean737MaxGlb(onProgress?: (pct: number) => void): Promise
                 mainWheelRadiusM,
                 gearLiftNoseRaw: 62,
                 gearLiftMainRaw: 68,
+                wingStationCount: wingRig.stationCount,
                 cockpitOffset: spec.cockpitOffset,
                 revoke: () => URL.revokeObjectURL(url),
               });

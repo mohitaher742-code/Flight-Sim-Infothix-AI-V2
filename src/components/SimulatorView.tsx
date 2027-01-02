@@ -22,17 +22,22 @@ import type {
   MapStyleMode,
   SimPhase,
   SpoilersMode,
+  TimeOfDayMode,
   WindConfig,
 } from '../types/flight';
+import { useMobilePortraitWarning } from '../hooks/useMobileLandscape';
 import { FlightHud } from './FlightHud';
 import { MobileControls } from './MobileControls';
+import { RotateToLandscapeOverlay } from './RotateToLandscapeOverlay';
 import { StatusModal } from './StatusModal';
 
 interface SimulatorViewProps {
   initialAircraft: AircraftSpec;
   initialPreset: LocationPreset;
   initialScenario?: FlightScenario;
+  initialTimeOfDay?: TimeOfDayMode;
   onAircraftChange: (aircraft: AircraftSpec) => void;
+  onTimeOfDayChange?: (mode: TimeOfDayMode) => void;
   onExitHome: () => void;
 }
 
@@ -45,7 +50,9 @@ export function SimulatorView({
   initialAircraft,
   initialPreset,
   initialScenario = 'takeoff',
+  initialTimeOfDay = 'day',
   onAircraftChange,
+  onTimeOfDayChange,
   onExitHome,
 }: SimulatorViewProps) {
   const cesiumContainerRef = useRef<HTMLDivElement | null>(null);
@@ -76,6 +83,9 @@ export function SimulatorView({
   const [phase, setPhase] = useState<SimPhase>('playing');
   const [cameraMode, setCameraMode] = useState<CameraMode>('chase');
   const [mapMode, setMapMode] = useState<MapStyleMode>('SATELLITE');
+  const [timeOfDay, setTimeOfDay] = useState<TimeOfDayMode>(initialTimeOfDay);
+  const { showRotatePrompt, dismiss: dismissRotatePrompt, retryLock } =
+    useMobilePortraitWarning(true);
   const [systems, setSystems] = useState<AircraftSystemsState>(() =>
     getScenarioSystems(initialScenario),
   );
@@ -122,6 +132,10 @@ export function SimulatorView({
     worldRef.current?.setMapMode(mapMode);
   }, [mapMode]);
   useEffect(() => {
+    worldRef.current?.setTimeOfDay(timeOfDay);
+    onTimeOfDayChange?.(timeOfDay);
+  }, [timeOfDay, onTimeOfDayChange]);
+  useEffect(() => {
     groundOffsetRef.current = groundOffsetM;
     flightRef.current.groundOffsetM = groundOffsetM;
     if (flightRef.current.onGround) {
@@ -144,9 +158,11 @@ export function SimulatorView({
     const world = new CesiumFlightWorld(
       container,
       initialAircraft,
+      initialPreset,
       startFlight.lat,
       startFlight.lng,
       startFlight.headingDeg,
+      initialTimeOfDay,
       (pct) => setModelProgress(pct),
       () => setModelReady(true),
       (err) => setModelError(err.message),
@@ -284,6 +300,7 @@ export function SimulatorView({
       audioRef.current?.playClick();
       setActivePreset(preset);
       setScenario(nextScenario);
+      worldRef.current?.setAirportRunway(preset);
       const nextSystems = getScenarioSystems(nextScenario);
       setSystems(nextSystems);
       flightRef.current = createScenarioFlightState(preset, nextScenario, groundOffsetRef.current);
@@ -476,7 +493,13 @@ export function SimulatorView({
 
   return (
     <div
-      className="relative w-full h-[100dvh] overflow-hidden bg-[#7cb3e2] touch-none select-none"
+      className={`relative w-full h-[100dvh] overflow-hidden touch-none select-none ${
+        timeOfDay === 'night'
+          ? 'bg-[#040812]'
+          : timeOfDay === 'dusk'
+            ? 'bg-[#28334e]'
+            : 'bg-[#7cb3e2]'
+      }`}
       onPointerDown={handleFreePointerDown}
       onPointerMove={handleFreePointerMove}
       onPointerUp={handleFreePointerUp}
@@ -504,6 +527,7 @@ export function SimulatorView({
         scenario={scenario}
         cameraMode={cameraMode}
         mapMode={mapMode}
+        timeOfDay={timeOfDay}
         systems={systems}
         autopilot={autopilot}
         wind={wind}
@@ -524,6 +548,10 @@ export function SimulatorView({
         onChangeMapMode={(mode) => {
           audioRef.current?.playClick();
           setMapMode(mode);
+        }}
+        onChangeTimeOfDay={(mode) => {
+          audioRef.current?.playClick();
+          setTimeOfDay(mode);
         }}
         onUpdateSystems={(patch) => {
           audioRef.current?.playClick();
@@ -579,6 +607,14 @@ export function SimulatorView({
           onResume={() => setPhase('playing')}
           onRestart={() => handleResetToPreset(activePreset)}
           onHome={onExitHome}
+        />
+      )}
+
+      {/* Mobile Portrait -> Landscape Rotation Prompt */}
+      {showRotatePrompt && (
+        <RotateToLandscapeOverlay
+          onRetryLock={retryLock}
+          onDismiss={dismissRotatePrompt}
         />
       )}
     </div>

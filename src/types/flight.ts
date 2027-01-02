@@ -2,11 +2,14 @@ export type CameraMode = 'chase' | 'cockpit' | 'free';
 
 export type MapStyleMode = 'SATELLITE' | 'HYBRID';
 
+export type TimeOfDayMode = 'day' | 'dusk' | 'night';
+
 export type AircraftId = 'a320neo' | 'b737max';
 
 export interface AircraftSpec {
   id: AircraftId;
   modelUrl: string;
+  thumbnailUrl: string;
   name: string;
   shortName: string;
   registration: string;
@@ -97,6 +100,8 @@ export interface FlightPhysicsState {
   aoaDeg: number;
   /** Animated landing gear position (0 = retracted up, 1 = extended down) */
   gearPos: number;
+  /** Animated nose wheel steering angle in degrees (+ right, - left) */
+  noseSteerDeg: number;
   pitchRate: number;
   rollRate: number;
   yawRate: number;

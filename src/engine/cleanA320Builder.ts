@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { AIRCRAFT_SPEC } from '../data/airports';
+import { buildWingFlexRig } from './wingFlexRig';
 
 /**
  * Materials belonging to the Lufthansa livery / logos / decals / stripes.
@@ -58,6 +59,93 @@ const STRUT_CANDIDATE_MATERIALS = new Set([
   'material_16',
   'landinglight1',
 ]);
+
+/** Pure existing A320 engine fan blade & spinner materials (zero stationary inlet walls) */
+const A320_FAN_MATERIALS = new Set([
+  'Color_L06_1', // twisted fan blades
+  'Color_007', // flat fan backplate disc
+  'Color_009', // spinner cone & blade hub (restricted r < 39.5, y >= 463)
+  'material_16', // spinner tip cap (restricted r < 12, y in [462, 466])
+]);
+
+type FanZone = 'body' | 'fanL' | 'fanR';
+
+function classifyA320FanTriangle(
+  cx: number,
+  cy: number,
+  cz: number,
+  matName: string,
+): FanZone {
+  const rL = Math.hypot(cx - 473.25, cz - 66.82);
+  const rR = Math.hypot(cx - 937.03, cz - 66.82);
+  const side: FanZone | null = rL < rR ? 'fanL' : 'fanR';
+  const r = Math.min(rL, rR);
+
+  if (matName === 'Color_L06_1') {
+    return r < 43 && cy >= 455 && cy <= 484 ? side : 'body';
+  }
+  if (matName === 'Color_007') {
+    return r < 43 && cy >= 474 && cy <= 482 ? side : 'body';
+  }
+  if (matName === 'Color_009') {
+    return r < 39.5 && cy >= 463 && cy <= 486 ? side : 'body';
+  }
+  if (matName === 'material_16') {
+    return r < 12 && cy >= 462 && cy <= 466 ? side : 'body';
+  }
+  return 'body';
+}
+
+function splitFanGeometry(
+  geom: THREE.BufferGeometry,
+  classifier: (cx: number, cy: number, cz: number) => FanZone,
+): Record<FanZone, THREE.BufferGeometry | null> {
+  const posAttr = geom.getAttribute('position');
+  const normAttr = geom.getAttribute('normal');
+  const uvAttr = geom.getAttribute('uv');
+  const index = geom.getIndex();
+
+  const buckets: Record<FanZone, { pos: number[]; norm: number[]; uv: number[] }> = {
+    body: { pos: [], norm: [], uv: [] },
+    fanL: { pos: [], norm: [], uv: [] },
+    fanR: { pos: [], norm: [], uv: [] },
+  };
+
+  const triCount = index ? Math.floor(index.count / 3) : Math.floor(posAttr.count / 3);
+  for (let t = 0; t < triCount; t++) {
+    const i0 = index ? index.getX(t * 3) : t * 3;
+    const i1 = index ? index.getX(t * 3 + 1) : t * 3 + 1;
+    const i2 = index ? index.getX(t * 3 + 2) : t * 3 + 2;
+
+    const cx = (posAttr.getX(i0) + posAttr.getX(i1) + posAttr.getX(i2)) / 3;
+    const cy = (posAttr.getY(i0) + posAttr.getY(i1) + posAttr.getY(i2)) / 3;
+    const cz = (posAttr.getZ(i0) + posAttr.getZ(i1) + posAttr.getZ(i2)) / 3;
+
+    const b = buckets[classifier(cx, cy, cz)];
+    for (const vi of [i0, i1, i2]) {
+      b.pos.push(posAttr.getX(vi), posAttr.getY(vi), posAttr.getZ(vi));
+      if (normAttr) b.norm.push(normAttr.getX(vi), normAttr.getY(vi), normAttr.getZ(vi));
+      if (uvAttr) b.uv.push(uvAttr.getX(vi), uvAttr.getY(vi));
+    }
+  }
+
+  const out: Record<FanZone, THREE.BufferGeometry | null> = {
+    body: null,
+    fanL: null,
+    fanR: null,
+  };
+  for (const zone of ['body', 'fanL', 'fanR'] as const) {
+    const b = buckets[zone];
+    if (b.pos.length === 0) continue;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(b.pos, 3));
+    if (b.norm.length > 0) g.setAttribute('normal', new THREE.Float32BufferAttribute(b.norm, 3));
+    else g.computeVertexNormals();
+    if (b.uv.length > 0) g.setAttribute('uv', new THREE.Float32BufferAttribute(b.uv, 2));
+    out[zone] = g;
+  }
+  return out;
+}
 
 type Zone = 'body' | 'nose' | 'left' | 'right';
 
@@ -152,6 +240,8 @@ export interface CleanA320Asset {
   /** Raw model-space upward lift applied during gear retraction so gear tucks cleanly in belly */
   gearLiftNoseRaw: number;
   gearLiftMainRaw: number;
+  /** Number of nested spanwise wing-flex nodes (`WingLeft0..N-1`, `WingRight0..N-1`) */
+  wingStationCount: number;
   /** Cockpit camera eye position in Cesium local aircraft coordinates [x, y, z] */
   cockpitOffset: [number, number, number];
   /** Release the Blob URL when disposing the Cesium viewer */
@@ -358,14 +448,26 @@ export function buildCleanA320Glb(onProgress?: (pct: number) => void): Promise<C
 
             const wheelGroup = new THREE.Group();
             wheelGroup.name = wheelName;
-            // Offset relative to parent gear hinge pivot so resting world vertex positions match GLB exactly
-            wheelGroup.position.copy(c).sub(gearPivotsRaw[zone]);
 
             for (const p of parts) {
               p.geom.translate(-c.x, -c.y, -c.z);
               wheelGroup.add(new THREE.Mesh(p.geom, p.mat));
             }
-            gearHolders[zone].add(wheelGroup);
+
+            if (zone === 'nose') {
+              // Dedicated vertical-axis steering pivot nested inside GearNose so wheels
+              // steer slowly around UNIT_Z while spinning around UNIT_X and retracting together.
+              const steerGroup = new THREE.Group();
+              steerGroup.name = 'NoseSteer';
+              steerGroup.position.copy(c).sub(gearPivotsRaw.nose);
+              wheelGroup.position.set(0, 0, 0);
+              steerGroup.add(wheelGroup);
+              gearHolders.nose.add(steerGroup);
+            } else {
+              // Offset relative to parent gear hinge pivot so resting world vertex positions match GLB exactly
+              wheelGroup.position.copy(c).sub(gearPivotsRaw[zone]);
+              gearHolders[zone].add(wheelGroup);
+            }
 
             const rawRadius = Math.max(s.y, s.z) * 0.5;
             return Math.max(0.25, rawRadius * scale);
@@ -380,6 +482,66 @@ export function buildCleanA320Glb(onProgress?: (pct: number) => void): Promise<C
           gearParent.add(gearHolders.nose);
           gearParent.add(gearHolders.left);
           gearParent.add(gearHolders.right);
+
+          // 3a. Extract existing left & right engine fan blades + spinner cones into
+          //     axis-centered groups (`EngineFanLeft`, `EngineFanRight`) that spin around UNIT_Y.
+          const fanCentersRaw: Record<'fanL' | 'fanR', THREE.Vector3> = {
+            fanL: new THREE.Vector3(473.25, 467.42, 66.82),
+            fanR: new THREE.Vector3(937.03, 467.42, 66.82),
+          };
+          const fanHolders: Record<'fanL' | 'fanR', THREE.Group> = {
+            fanL: new THREE.Group(),
+            fanR: new THREE.Group(),
+          };
+          fanHolders.fanL.name = 'EngineFanLeft';
+          fanHolders.fanR.name = 'EngineFanRight';
+          fanHolders.fanL.position.copy(fanCentersRaw.fanL);
+          fanHolders.fanR.position.copy(fanCentersRaw.fanR);
+
+          for (const mesh of meshList) {
+            if (!mesh.parent) continue;
+            const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+            const matName = mat?.name ?? '';
+            if (!A320_FAN_MATERIALS.has(matName)) continue;
+
+            const split = splitFanGeometry(mesh.geometry, (cx, cy, cz) =>
+              classifyA320FanTriangle(cx, cy, cz, matName),
+            );
+            if (!split.fanL && !split.fanR) continue;
+
+            for (const side of ['fanL', 'fanR'] as const) {
+              const g = split[side];
+              if (!g) continue;
+              const p = fanCentersRaw[side];
+              g.translate(-p.x, -p.y, -p.z);
+              fanHolders[side].add(new THREE.Mesh(g, mesh.material));
+            }
+
+            if (split.body) {
+              mesh.geometry.dispose();
+              mesh.geometry = split.body;
+            } else {
+              mesh.parent.remove(mesh);
+              mesh.geometry.dispose();
+            }
+          }
+          if (fanHolders.fanL.children.length > 0) gearParent.add(fanHolders.fanL);
+          if (fanHolders.fanR.children.length > 0) gearParent.add(fanHolders.fanR);
+
+          // 3b. Watertight hierarchical wing-flex rig outboard of engines (dx > 290, excludes tail)
+          const wingRig = buildWingFlexRig(meshList, gearParent, {
+            centerX: 705.2,
+            yMin: 540,
+            yMax: 1020,
+            leftPrefix: 'WingLeft',
+            rightPrefix: 'WingRight',
+            stations: [
+              { dx: 290, avgY: 705.3, avgZ: 139.5 },
+              { dx: 395, avgY: 711.0, avgZ: 140.8 },
+              { dx: 500, avgY: 782.4, avgZ: 149.6 },
+              { dx: 605, avgY: 824.2, avgZ: 154.3 },
+            ],
+          });
 
           // 4. Normalize scale, center XZ, orient nose along +X (right +Z, up +Y),
           //    and shift Y so extended tire bottoms sit EXACTLY on y = 0.000m.
@@ -435,6 +597,7 @@ export function buildCleanA320Glb(onProgress?: (pct: number) => void): Promise<C
                 mainWheelRadiusM,
                 gearLiftNoseRaw: 18,
                 gearLiftMainRaw: 20,
+                wingStationCount: wingRig.stationCount,
                 cockpitOffset: AIRCRAFT_SPEC.cockpitOffset,
                 revoke: () => URL.revokeObjectURL(url),
               });

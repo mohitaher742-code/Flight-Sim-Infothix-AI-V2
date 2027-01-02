@@ -9,12 +9,15 @@ import {
   Gauge,
   MapPin,
   Menu,
+  Moon,
   Plane,
   PlaneLanding,
   PlaneTakeoff,
   RotateCcw,
   SlidersHorizontal,
   Smartphone,
+  Sun,
+  Sunrise,
   Volume2,
   VolumeX,
   Wind,
@@ -33,6 +36,7 @@ import type {
   LocationPreset,
   MapStyleMode,
   SpoilersMode,
+  TimeOfDayMode,
   WindConfig,
 } from '../types/flight';
 
@@ -41,6 +45,7 @@ interface FlightHudProps {
   scenario: FlightScenario;
   cameraMode: CameraMode;
   mapMode: MapStyleMode;
+  timeOfDay: TimeOfDayMode;
   systems: AircraftSystemsState;
   autopilot: AutopilotState;
   wind: WindConfig;
@@ -59,6 +64,7 @@ interface FlightHudProps {
   onSelectScenario: (scenario: FlightScenario) => void;
   onChangeCamera: (mode: CameraMode) => void;
   onChangeMapMode: (mode: MapStyleMode) => void;
+  onChangeTimeOfDay: (mode: TimeOfDayMode) => void;
   onUpdateSystems: (patch: Partial<AircraftSystemsState>) => void;
   onSetThrottle: (val: number) => void;
   onUpdateAutopilot: (patch: Partial<AutopilotState>) => void;
@@ -94,6 +100,7 @@ export function FlightHud({
   scenario,
   cameraMode,
   mapMode,
+  timeOfDay,
   systems,
   autopilot,
   wind,
@@ -112,6 +119,7 @@ export function FlightHud({
   onSelectScenario,
   onChangeCamera,
   onChangeMapMode,
+  onChangeTimeOfDay,
   onUpdateSystems,
   onSetThrottle,
   onUpdateAutopilot,
@@ -393,6 +401,33 @@ export function FlightHud({
 
           {/* Utility Capsule */}
           <div className="flex items-center gap-0.5 p-1 rounded-2xl bg-[#08111f]/88 border border-white/12 shadow-lg">
+            {/* Quick Day / Dusk / Night Lighting Cycle Button */}
+            <button
+              type="button"
+              onClick={() => {
+                const next: TimeOfDayMode =
+                  timeOfDay === 'day' ? 'dusk' : timeOfDay === 'dusk' ? 'night' : 'day';
+                onChangeTimeOfDay(next);
+              }}
+              title={`Lighting: ${timeOfDay.toUpperCase()} (click to switch Day / Dusk / Night)`}
+              aria-label={`Switch lighting mode (current: ${timeOfDay})`}
+              className={`inline-flex items-center justify-center min-w-[30px] min-h-[30px] sm:min-w-0 sm:min-h-0 p-1.5 sm:p-2 rounded-xl transition-colors cursor-pointer ${
+                timeOfDay === 'night'
+                  ? 'bg-sky-400/20 text-sky-300'
+                  : timeOfDay === 'dusk'
+                    ? 'bg-amber-500/20 text-amber-300'
+                    : 'text-slate-300 hover:text-white hover:bg-white/8'
+              }`}
+            >
+              {timeOfDay === 'night' ? (
+                <Moon className="w-4 h-4" />
+              ) : timeOfDay === 'dusk' ? (
+                <Sunrise className="w-4 h-4" />
+              ) : (
+                <Sun className="w-4 h-4" />
+              )}
+            </button>
+
             <div className="relative">
               <button
                 type="button"
@@ -514,6 +549,36 @@ export function FlightHud({
                         <EyeOff className="w-3.5 h-3.5" />
                         <span>Hide HUD</span>
                       </button>
+                    </div>
+                  </div>
+
+                  {/* Time of Day / Night Runway Lighting */}
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] text-slate-400">Lighting &amp; Runway Lights</div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {([
+                        { id: 'day', label: 'Day', icon: Sun },
+                        { id: 'dusk', label: 'Dusk', icon: Sunrise },
+                        { id: 'night', label: 'Night', icon: Moon },
+                      ] as const).map((opt) => {
+                        const Icon = opt.icon;
+                        const active = timeOfDay === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => onChangeTimeOfDay(opt.id)}
+                            className={`flex flex-col items-center justify-center gap-1 py-2 rounded-xl text-[10px] font-medium border cursor-pointer min-h-[44px] ${
+                              active
+                                ? 'bg-sky-400/20 border-sky-400/50 text-sky-200'
+                                : 'bg-white/4 border-white/10 text-slate-300 hover:bg-white/8'
+                            }`}
+                          >
+                            <Icon className="w-3.5 h-3.5" />
+                            <span>{opt.label}</span>
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
 

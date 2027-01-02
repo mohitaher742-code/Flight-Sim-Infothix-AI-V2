@@ -100,6 +100,7 @@ export function createScenarioFlightState(
       verticalSpeedMs: 0,
       aoaDeg: 0,
       gearPos: 1,
+      noseSteerDeg: 0,
       pitchRate: 0,
       rollRate: 0,
       yawRate: 0,
@@ -136,6 +137,7 @@ export function createScenarioFlightState(
       verticalSpeedMs: -3.6,
       aoaDeg: 3.5,
       gearPos: 1,
+      noseSteerDeg: 0,
       pitchRate: 0,
       rollRate: 0,
       yawRate: 0,
@@ -166,6 +168,7 @@ export function createScenarioFlightState(
     verticalSpeedMs: 0,
     aoaDeg: 1.8,
     gearPos: 0,
+    noseSteerDeg: 0,
     pitchRate: 0,
     rollRate: 0,
     yawRate: 0,
@@ -241,6 +244,8 @@ export function stepFlightPhysics(
 
     // Weighted nosewheel steering via A/D or Left/Right with smooth rotational inertia
     const steerInput = Math.abs(inputs.yaw) > 0.05 ? inputs.yaw : inputs.roll * 0.65;
+    // Animate visible nose wheel turning slowly in the commanded direction even at 0 kt
+    state.noseSteerDeg = damp(state.noseSteerDeg, steerInput * 38, 2.4, dt);
     const steerAuthority = Math.min(1, state.airspeedMs / 9);
     const targetSteerRate = steerInput * 12.5 * steerAuthority;
     state.yawRate = damp(state.yawRate, targetSteerRate, 2.6, dt);
@@ -279,6 +284,7 @@ export function stepFlightPhysics(
   }
 
   // 3. AIRBORNE 6-DOF FLIGHT PHYSICS (weighted, heavy airliner inertia)
+  state.noseSteerDeg = damp(state.noseSteerDeg, 0, 3.2, dt);
   const pilotPitchActive = Math.abs(inputs.pitch) > 0.05;
   const pilotRollActive = Math.abs(inputs.roll) > 0.05;
   const trimPitchOffsetDeg = (systems.trimPct - 38) * 0.14;
